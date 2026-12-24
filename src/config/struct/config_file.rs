@@ -175,9 +175,13 @@ pub struct ConfigFile {
     /// output highlighter enabled by default.
     #[serde(default)]
     pub output_highlight_disabled: bool,
-    /// Built-in output highlight preset: "log" (default) or "devops".
+    /// Built-in output highlight preset: "log" (default), "devops" or "enhanced_log".
     #[serde(default)]
     pub output_highlight_preset: String,
+    #[serde(default)]
+    pub serial_log_time_hidden: bool,
+    #[serde(default)]
+    pub serial_log_number_hidden: bool,
     /// User-defined rules applied before the selected built-in preset.
     #[serde(default)]
     pub output_highlight_rules: Vec<OutputHighlightRule>,

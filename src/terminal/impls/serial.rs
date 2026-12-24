@@ -170,8 +170,10 @@ async fn run_serial_io(
     std::thread::spawn(move || {
         let mut port = port;
         let result = pump_serial(&mut port, &write_rx, &io_running, |bytes| {
+            use chrono::Timelike;
+            let seconds = chrono::Local::now().num_seconds_from_midnight();
             let text = decoder.decode(bytes);
-            text.is_empty() || io_events.send(SessionEvent::Output(text)).is_ok()
+            text.is_empty() || io_events.send(SessionEvent::SerialOutput(text, seconds)).is_ok()
         });
         // Both a requested stop and an I/O error must release the actual
         // handle before the UI is allowed to reconnect.
@@ -492,7 +494,7 @@ mod pump_tests {
         let event = tokio::time::timeout(Duration::from_secs(2), capture.recv())
             .await
             .unwrap();
-        assert!(matches!(event, Some(SessionEvent::Output(text)) if text == "boot complete"));
+        assert!(matches!(event, Some(SessionEvent::SerialOutput(text, seconds)) if text == "boot complete" && seconds < 86_400));
         assert!(!released.load(Ordering::Relaxed));
 
         commands.send(SessionCommand::Close).unwrap();

@@ -1249,6 +1249,7 @@ pub(super) fn wire_key_input(
             if let Some(win) = weak.upgrade() {
                 set_terminal_row(&win, &tid, |row| {
                     row.spans = ModelRc::from(Rc::new(VecModel::<TermSpan>::default()));
+                    row.log_rows = ModelRc::from(Rc::new(VecModel::<TermLogRow>::default()));
                     row.find_matches = ModelRc::from(Rc::new(VecModel::<TermMatch>::default()));
                     row.find_current = TermMatch::default();
                     row.selection = ModelRc::from(Rc::new(VecModel::<TermMatch>::default()));

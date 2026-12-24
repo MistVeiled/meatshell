@@ -73,7 +73,9 @@ pub(super) fn reconnect_serial_tab(tab_id: &str, ctx: &ConnectCtx) -> bool {
     // Closed means the old worker has already released the COM port. Keep
     // the parser, screen, scrollback, selection and any session recording.
     if let Some(buf) = term_buf(&ctx.bufs, tab_id) {
-        if let Some(log) = buf.lock().unwrap().session_log.as_mut() {
+        let mut buf = buf.lock().unwrap();
+        buf.reset_serial_log_numbering();
+        if let Some(log) = buf.session_log.as_mut() {
             log.note("reconnecting");
         }
     }
@@ -399,6 +401,19 @@ pub(super) fn start_session_in_tab(tab_id: &str, session: Session, ctx: &Connect
                                 ui_batch.push(SessionEvent::Output(chunk));
                             }
                         }
+                        SessionEvent::SerialOutput(chunk, seconds) => {
+                            if let Some(SessionEvent::SerialOutput(prev, prev_seconds)) =
+                                ui_batch.last_mut()
+                            {
+                                if *prev_seconds == seconds
+                                    && prev.len() + chunk.len() <= OUTPUT_MERGE_BYTE_CAP
+                                {
+                                    prev.push_str(&chunk);
+                                    continue;
+                                }
+                            }
+                            ui_batch.push(SessionEvent::SerialOutput(chunk, seconds));
+                        }
                         other => ui_batch.push(other),
                     }
                 }
@@ -413,7 +428,9 @@ pub(super) fn start_session_in_tab(tab_id: &str, session: Session, ctx: &Connect
                 let mut remaining_output_bytes: usize = ui_batch
                     .iter()
                     .map(|event| match event {
-                        SessionEvent::Output(chunk) => chunk.len(),
+                        SessionEvent::Output(chunk) | SessionEvent::SerialOutput(chunk, _) => {
+                            chunk.len()
+                        }
                         _ => 0,
                     })
                     .sum();
@@ -427,10 +444,21 @@ pub(super) fn start_session_in_tab(tab_id: &str, session: Session, ctx: &Connect
                         SessionEvent::InterruptEpoch(epoch) => {
                             current_interrupt_epoch = current_interrupt_epoch.max(epoch);
                         }
-                        SessionEvent::Output(chunk) => {
+                        output @ (SessionEvent::Output(_) | SessionEvent::SerialOutput(..)) => {
+                            let (chunk, serial_time) = match output {
+                                SessionEvent::Output(chunk) => (chunk, None),
+                                SessionEvent::SerialOutput(chunk, seconds) => {
+                                    (chunk, Some(seconds))
+                                }
+                                _ => unreachable!(),
+                            };
                             let chunk_len = chunk.len();
-                            let reply =
-                                ingest_terminal_output(&rt.bufs, &tab_id_pump, chunk.as_bytes());
+                            let reply = ingest_terminal_output(
+                                &rt.bufs,
+                                &tab_id_pump,
+                                chunk.as_bytes(),
+                                serial_time,
+                            );
                             if !reply.is_empty()
                                 && current_interrupt_epoch >= latest_batch_interrupt_epoch
                             {

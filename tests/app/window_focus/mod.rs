@@ -22,6 +22,8 @@ fn terminal_state() -> TerminalState {
         id: "t1".into(),
         status: "connected".into(),
         spans: ModelRc::from(Rc::new(VecModel::default())),
+        log_rows: ModelRc::from(Rc::new(VecModel::default())),
+        serial: false,
         cursor_row: 0,
         cursor_col: 0,
         rows_used: 5,
@@ -210,4 +212,66 @@ fn deactivation_dispatches_the_pointer_exit() {
         arm.contains("WindowEvent::PointerExited"),
         "losing focus must clear Slint's mouse state (stuck grab after alt+tab)"
     );
+}
+
+#[test]
+fn enhanced_serial_gutter_renders_in_light_and_dark_and_toggles_independently() {
+    std::thread::spawn(|| {
+        let (ui, window) = build_ui();
+        let (width, height) = (1400_u32, 900_u32);
+        let frame = || {
+            let mut pixels = vec![slint::Rgb8Pixel::default(); (width * height) as usize];
+            window.request_redraw();
+            assert!(window.draw_if_needed(|renderer| {
+                renderer.render(&mut pixels, width as usize);
+            }));
+            pixels
+                .into_iter()
+                .flat_map(|p| [p.r, p.g, p.b])
+                .collect::<Vec<_>>()
+        };
+        ui.set_output_highlight_enabled(true);
+        ui.set_output_highlight_preset("enhanced_log".into());
+        for dark in [false, true] {
+            ui.set_dark_mode(dark);
+            let mut serial = terminal_state();
+            serial.serial = true;
+            serial.rows_used = 4;
+            serial.spans = super::terminal_ui::enhanced_log_preview(dark);
+            serial.log_rows = ModelRc::from(Rc::new(VecModel::from(
+                (0..4)
+                    .map(|row| TermLogRow {
+                        row,
+                        time: "[11:04:17]".into(),
+                        number: (68 + row).to_string().into(),
+                    })
+                    .collect::<Vec<_>>(),
+            )));
+            ui.set_terminals(ModelRc::from(Rc::new(VecModel::from(vec![serial]))));
+            ui.set_serial_log_time(true);
+            ui.set_serial_log_number(true);
+            let both = frame();
+            ui.set_serial_log_time(false);
+            let number_only = frame();
+            ui.set_serial_log_number(false);
+            let neither = frame();
+            assert!(
+                both != number_only,
+                "turning off timestamps should change the rendered frame"
+            );
+            assert!(
+                number_only != neither,
+                "turning off line numbers should change the rendered frame"
+            );
+            if let Some(dir) = std::env::var_os("MEATSHELL_ENHANCED_LOG_QA_DIR") {
+                let dir = std::path::PathBuf::from(dir);
+                std::fs::create_dir_all(&dir).unwrap();
+                let name = if dark { "dark.png" } else { "light.png" };
+                image::save_buffer(dir.join(name), &both, width, height, image::ColorType::Rgb8)
+                    .unwrap();
+            }
+        }
+    })
+    .join()
+    .unwrap();
 }

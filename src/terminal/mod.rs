@@ -17,6 +17,8 @@ mod encoding;
 mod glyph_fallback;
 #[path = "impls/local.rs"]
 pub(crate) mod local;
+#[path = "impls/enhanced_log.rs"]
+mod enhanced_log;
 #[path = "impls/output_highlight.rs"]
 mod output_highlight;
 #[path = "impls/presentation.rs"]
@@ -27,6 +29,8 @@ mod render;
 mod render_gate;
 #[path = "impls/scheme.rs"]
 pub(crate) mod scheme;
+#[path = "impls/serial_log.rs"]
+mod serial_log;
 #[path = "impls/serial.rs"]
 pub(crate) mod serial;
 #[path = "impls/telnet.rs"]
@@ -65,7 +69,9 @@ pub(crate) use input::windows_process_ctrl_release;
 #[cfg(any(target_os = "windows", test))]
 pub(crate) use state::CtrlKeySide;
 pub(crate) use output_highlight::compile_output_rules;
-pub(crate) use presentation::{highlight_plain_output, render_term_span};
+pub(crate) use presentation::{highlight_output_row, render_term_span};
+#[cfg(test)]
+pub(crate) use presentation::highlight_plain_output;
 #[cfg(test)]
 pub(crate) use presentation::{log_level_marker, text_cell_width, vt_span_colors};
 pub(crate) use render::{

@@ -8,6 +8,7 @@
 
 import { Theme } from "theme.slint";
 import { ComboBox, Slider, ScrollView, LineEdit } from "std-widgets.slint";
+import { TermSpan } from "terminal_view.slint";
 import { LabeledInput, PrimaryButton, GhostButton } from "widgets.slint";
 
 export struct OutputRuleItem {
@@ -878,6 +879,8 @@ export component InterfacePanel inherits Rectangle {
     in-out property <bool> output-highlight-enabled;
     in-out property <bool> json-format-output: true;
     in-out property <string> output-highlight-preset;
+    in-out property <bool> serial-log-time;
+    in-out property <bool> serial-log-number;
     in property <[OutputRuleItem]> output-highlight-rules;
     in-out property <string> output-highlight-rule-status;
     in property <float> ui-scale;
@@ -1101,6 +1104,8 @@ export component InterfacePanel inherits Rectangle {
     callback set-term-cursor-style(string);
     callback set-term-cursor-color(string) -> bool;
     callback set-output-highlight(bool, string);
+    callback set-serial-log-columns(bool, bool);
+    pure callback enhanced-log-preview(bool) -> [TermSpan];
     callback set-json-format-output(bool);
     callback add-output-highlight-rule(string, bool, bool, bool, string) -> bool;
     callback remove-output-highlight-rule(int);
@@ -1651,18 +1656,20 @@ export component InterfacePanel inherits Rectangle {
                 SettingRow {
                     label: root.lang-en ? "Built-in rule set" : "内置规则集";
                     desc: root.lang-en
-                        ? "Log levels is conservative; DevOps also recognises deployment and health states."
-                        : "日志级别更保守；DevOps 还识别部署与健康状态。";
+                        ? "Enhanced logs colour multiple tokens on each line and can show serial timestamps and line numbers."
+                        : "增强日志可对同一行的多个片段着色，并显示串口接收时间与行号。";
                     show-divider: false;
                     ComboBox {
                         width: 190px;
                         enabled: root.output-highlight-enabled;
-                        model: [root.lang-en ? "Log levels" : "日志级别", "DevOps"];
-                        current-value: root.output-highlight-preset == "devops"
-                            ? "DevOps"
-                            : (root.lang-en ? "Log levels" : "日志级别");
+                        property <string> enhanced: root.lang-en ? "Enhanced logs" : "增强日志";
+                        property <string> basic: root.lang-en ? "Log levels" : "日志级别";
+                        model: [self.basic, "DevOps", self.enhanced];
+                        current-value: root.output-highlight-preset == "enhanced_log" ? self.enhanced
+                            : root.output-highlight-preset == "devops" ? "DevOps" : self.basic;
                         selected(v) => {
-                            root.output-highlight-preset = v == "DevOps" ? "devops" : "log";
+                            root.output-highlight-preset = v == "DevOps" ? "devops"
+                                : v == self.enhanced ? "enhanced_log" : "log";
                             root.set-output-highlight(
                                 root.output-highlight-enabled,
                                 root.output-highlight-preset);
@@ -1670,6 +1677,28 @@ export component InterfacePanel inherits Rectangle {
                     }
                 }
 
+                if root.output-highlight-preset == "enhanced_log" : SettingRow {
+                    label: root.lang-en ? "Serial receive time" : "串口接收时间";
+                    desc: root.lang-en ? "Show local [HH:mm:ss] next to the log." : "在日志左侧显示本机 [HH:mm:ss] 接收时间。";
+                    Switch {
+                        on: root.serial-log-time;
+                        toggled(v) => {
+                            root.serial-log-time = v;
+                            root.set-serial-log-columns(v, root.serial-log-number);
+                        }
+                    }
+                }
+                if root.output-highlight-preset == "enhanced_log" : SettingRow {
+                    label: root.lang-en ? "Serial line numbers" : "串口行号";
+                    desc: root.lang-en ? "Number the original lines, not their wrapped rows." : "按原始日志行编号，折行不重复编号。";
+                    Switch {
+                        on: root.serial-log-number;
+                        toggled(v) => {
+                            root.serial-log-number = v;
+                            root.set-serial-log-columns(root.serial-log-time, v);
+                        }
+                    }
+                }
                 SettingRow {
                     label: root.lang-en ? "Format and colour JSON lines" : "格式化并着色 JSON 行";
                     desc: root.lang-en
@@ -1687,7 +1716,32 @@ export component InterfacePanel inherits Rectangle {
 
                 Rectangle { height: 18px; }
                 SectionHeader { text: root.lang-en ? "PREVIEW" : "预览"; height: 22px; }
-                Rectangle {
+                if root.output-highlight-preset == "enhanced_log" : Rectangle {
+                    height: 92px;
+                    background: Theme.term-bg;
+                    border-radius: 6px;
+                    border-width: 1px;
+                    border-color: Theme.border-subtle;
+                    clip: true;
+                    probe := Text {
+                        opacity: 0;
+                        text: "0000000000";
+                        font-family: Theme.term-font-family;
+                        font-size: 12px;
+                    }
+                    for span in root.enhanced-log-preview(Theme.dark) : Text {
+                        x: 12px + span.col * probe.preferred-width / 10;
+                        y: 12px + span.row * 17px;
+                        height: 17px;
+                        text: span.text;
+                        color: root.output-highlight-enabled ? span.fg : Theme.term-fg;
+                        font-weight: root.output-highlight-enabled && span.bold ? 700 : 400;
+                        font-size: 12px;
+                        font-family: Theme.term-font-family;
+                        vertical-alignment: center;
+                    }
+                }
+                if root.output-highlight-preset != "enhanced_log" : Rectangle {
                     height: root.output-highlight-preset == "devops" ? 116px : 92px;
                     background: Theme.term-bg;
                     border-radius: 6px;

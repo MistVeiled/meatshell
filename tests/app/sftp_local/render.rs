@@ -51,6 +51,8 @@ fn terminal(
         id: "t1".into(),
         status: "connected".into(),
         spans: ModelRc::from(Rc::new(VecModel::default())),
+        log_rows: ModelRc::from(Rc::new(VecModel::default())),
+        serial: false,
         cursor_row: 0,
         cursor_col: 0,
         rows_used: 0,

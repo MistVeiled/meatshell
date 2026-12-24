@@ -40,10 +40,12 @@ impl OutputHighlightPreset {
     pub(crate) fn from_settings(enabled: bool, preset: &str) -> Self {
         if !enabled {
             Self::Off
-        } else if preset == "devops" {
-            Self::DevOps
         } else {
-            Self::Log
+            match preset {
+                "devops" => Self::DevOps,
+                "enhanced_log" => Self::EnhancedLog,
+                _ => Self::Log,
+            }
         }
     }
 }

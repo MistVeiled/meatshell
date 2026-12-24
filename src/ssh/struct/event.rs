@@ -15,6 +15,8 @@ pub enum SessionEvent {
     Status(String),
     /// A chunk of stdout/stderr output from the remote shell.
     Output(String),
+    /// Serial output with local seconds since midnight, captured at read time.
+    SerialOutput(String, u32),
     /// Fence emitted by a session worker right after writing an interrupt
     /// (`Ctrl+C`, `0x03`) to the PTY. Output queued before this fence belongs to
     /// an earlier epoch, so any terminal-query reply (`CSI 6n` CPR, etc.)

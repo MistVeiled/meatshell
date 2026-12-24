@@ -70,6 +70,30 @@ pub(crate) fn highlight_plain_output(
     out
 }
 
+/// Use the original row for token boundaries, then project the matches back onto
+/// eligible runs after custom rules have claimed their cells. A style boundary
+/// must not turn just part of an identifier into a standalone status word.
+pub(crate) fn highlight_output_row(
+    plain: &str,
+    runs: Vec<HistSpan>,
+    preset: OutputHighlightPreset,
+    custom_rules: &[CompiledOutputRule],
+) -> Vec<HistSpan> {
+    if preset != OutputHighlightPreset::EnhancedLog {
+        return highlight_plain_output(runs, preset, custom_rules);
+    }
+    let runs = highlight_custom_output(runs, custom_rules);
+    super::enhanced_log::highlight(plain, runs)
+}
+
+pub(super) fn custom_rule_eligible(run: &HistSpan) -> bool {
+    matches!(run.fg, vt100::Color::Default)
+        && matches!(run.bg, vt100::Color::Default)
+        && !run.bold
+        && !run.inverse
+        && !run.underline
+}
+
 fn highlight_custom_output(mut runs: Vec<HistSpan>, rules: &[CompiledOutputRule]) -> Vec<HistSpan> {
     for rule in rules {
         if rule.whole_line
@@ -107,14 +131,6 @@ fn highlight_custom_output(mut runs: Vec<HistSpan>, rules: &[CompiledOutputRule]
         runs = next;
     }
     runs
-}
-
-fn custom_rule_eligible(run: &HistSpan) -> bool {
-    matches!(run.fg, vt100::Color::Default)
-        && matches!(run.bg, vt100::Color::Default)
-        && !run.bold
-        && !run.inverse
-        && !run.underline
 }
 
 fn style_custom_matches(

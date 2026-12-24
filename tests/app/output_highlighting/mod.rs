@@ -185,3 +185,77 @@ fn invalid_regex_is_rejected_before_persistence() {
     assert!(validate_output_highlight_rule("([", true, false).is_err());
     assert!(validate_output_highlight_rule("literal", false, false).is_ok());
 }
+
+fn enhanced_runs(line: &str, rules: &[CompiledOutputRule]) -> Vec<HistSpan> {
+    let mut parser = crate::terminal::vt_parser(3, 180, 0);
+    parser.process(line.as_bytes());
+    let (plain, runs, _) = build_row(parser.screen(), 0, 180);
+    crate::terminal::highlight_output_row(&plain, runs, OutputHighlightPreset::EnhancedLog, rules)
+}
+
+fn assert_token(runs: &[HistSpan], token: &str, index: u8) {
+    assert!(
+        runs.iter()
+            .any(|r| r.text == token && r.fg == vt100::Color::Idx(index)),
+        "missing token {token:?} (color {index}) in {:?}",
+        runs.iter().map(|r| (&r.text, r.fg)).collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn enhanced_logs_color_multiple_tokens_from_device_output() {
+    let runs = enhanced_runs(
+        "I(40384)UDS_DiagDtcPreCond: [PreCond] 0x80007EFF -> 0x80007FFF, failed 0x00000000",
+        &[],
+    );
+    for (token, index) in [
+        ("I(40384)UDS_DiagDtcPreCond:", 10),
+        ("0x80007EFF", 13),
+        ("->", 8),
+        ("0x80007FFF", 13),
+        ("failed", 9),
+        ("0x00000000", 13),
+    ] {
+        assert_token(&runs, token, index);
+    }
+    let runs = enhanced_runs("IMUSDK: [1703][DEBUG] result: 12, swVersion:01.00_02", &[]);
+    for (token, index) in [("1703", 13), ("DEBUG", 8), ("12", 13), ("01.00_02", 13)] {
+        assert_token(&runs, token, index);
+    }
+    let runs = enhanced_runs(
+        "I(1798)GNSS: SUCCESS | sucess | Failed | Unknown | unknow | timeout",
+        &[],
+    );
+    for (token, index) in [
+        ("SUCCESS", 10),
+        ("sucess", 10),
+        ("Failed", 9),
+        ("Unknown", 11),
+        ("unknow", 11),
+        ("timeout", 11),
+    ] {
+        assert_token(&runs, token, index);
+    }
+}
+
+#[test]
+fn enhanced_logs_keep_ansi_custom_styles_and_cell_positions() {
+    let rule = custom_rule("Failed", false, true, false, "cyan");
+    let runs = enhanced_runs(
+        "中文e\u{301}: \x1b[35mSUCCESS\x1b[m Failed 12.5 not successful error_count failedFlag",
+        &[rule],
+    );
+    assert_token(&runs, "SUCCESS", 5);
+    assert_token(&runs, "Failed", 14);
+    assert_token(&runs, "12.5", 13);
+    assert_eq!(runs.iter().find(|r| r.text == "SUCCESS").unwrap().col, 7);
+    let plain = runs
+        .iter()
+        .find(|r| r.text.contains("not successful"))
+        .unwrap();
+    assert_eq!(plain.fg, vt100::Color::Default);
+    assert!(plain.text.contains("error_count failedFlag"));
+    for pair in runs.windows(2) {
+        assert_eq!(pair[0].col + pair[0].cells, pair[1].col);
+    }
+}

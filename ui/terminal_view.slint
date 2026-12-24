@@ -32,6 +32,13 @@ export struct TermSpan {
     emoji-image: image,
 }
 
+// Independent serial-log metadata at a visible terminal row.
+export struct TermLogRow {
+    row: int,
+    time: string,
+    number: string,
+}
+
 // A find-match highlight rectangle on the terminal grid.
 export struct TermMatch {
     row: int,
@@ -298,6 +305,9 @@ export component TerminalView inherits Rectangle {
     in property <string> tab-id;
     in property <string> status-line: @tr("Not connected");
     in property <[TermSpan]> spans;     // coloured runs of the visible screen
+    in property <[TermLogRow]> log-rows;
+    in property <bool> show-log-time;
+    in property <bool> show-log-number;
     in property <int> cursor-row;       // cursor cell (grid coords)
     in property <int> cursor-col;
     in property <string> cursor-style: "block";
@@ -729,7 +739,15 @@ export component TerminalView inherits Rectangle {
     // average can differ slightly from the per-character advance actually used
     // by the renderer (DPI rounding, font hinting), and over many columns the
     // accumulated error can push the last cells past the visible grid (#433).
-    property <float> term-cols: max(10, floor((key-capture.width - 20px) / cell-w) - 1);
+    property <length> log-time-width: root.show-log-time ? 11 * root.cell-w : 0px;
+    property <length> log-number-width: root.show-log-number ? 9 * root.cell-w : 0px;
+    // Keep the terminal usable in a narrow split. Hiding labels on an alt
+    // screen does not change the grid width or trigger reflow on its own.
+    property <length> log-gutter-width:
+        (root.log-time-width + root.log-number-width > 0px
+          && key-capture.width >= root.log-time-width + root.log-number-width + 24px + 12 * root.cell-w)
+        ? root.log-time-width + root.log-number-width + 4px : 0px;
+    property <float> term-cols: max(10, floor((key-capture.width - 20px - log-gutter-width) / cell-w) - 1);
     property <float> term-rows: max(5,  floor((key-capture.height - 8px) / cell-h));
     // Only resize the PTY while this tab is visible.  Inactive tabs are laid
     // out at width 0 (→ term-cols collapses to 10); resizing the remote to 10
@@ -917,14 +935,53 @@ export component TerminalView inherits Rectangle {
                         ? 0px
                         : self.height - self.content-h;
 
+                    if root.log-gutter-width > 0px && !root.is-alt-screen : Rectangle {
+                        x: 10px;
+                        y: 8px + parent.view-y;
+                        width: root.log-gutter-width;
+                        height: parent.content-h - 8px;
+                        Rectangle {
+                            x: parent.width - 4px;
+                            width: 1px;
+                            height: parent.height;
+                            background: Theme.border-subtle;
+                        }
+                        for log in root.log-rows : Rectangle {
+                            y: log.row * root.cell-h;
+                            width: parent.width;
+                            height: root.cell-h;
+                            if root.show-log-time : Text {
+                                width: root.log-time-width;
+                                height: parent.height;
+                                text: log.time;
+                                color: Theme.text-secondary;
+                                font-family: Theme.term-font-family;
+                                font-size: root.term-font-size-px * 1px;
+                                vertical-alignment: center;
+                            }
+                            if root.show-log-number : Text {
+                                x: root.log-time-width;
+                                width: root.log-number-width - root.cell-w;
+                                height: parent.height;
+                                text: log.number;
+                                color: Theme.text-secondary;
+                                font-family: Theme.term-font-family;
+                                font-size: root.term-font-size-px * 1px;
+                                horizontal-alignment: right;
+                                vertical-alignment: center;
+                                overflow: elide;
+                            }
+                        }
+                    }
+
                     // The terminal grid.  Each coloured run is placed with
                     // absolute coordinates derived from its (row, col) and the
                     // measured Consolas cell size — no per-line layout needed,
                     // which keeps the model flat (a single `for`).
                     Rectangle {
-                        x: 10px;
+                        x: 10px + root.log-gutter-width;
                         y: 8px + parent.view-y;
-                        width: parent.width - 20px;
+                        width: parent.width - 20px - root.log-gutter-width;
                         height: parent.content-h - 8px;
 
                         // Click-to-focus over the whole terminal body.  Without
@@ -1615,7 +1672,7 @@ export component TerminalView inherits Rectangle {
                 // anchor at the origin remains visible to that check while never
                 // participating in mouse hit-testing or painting a second caret.
                 x: root.cursor-row >= 0
-                    ? 10px + max(0, root.cursor-col) * root.cell-w
+                    ? 10px + root.log-gutter-width + max(0, root.cursor-col) * root.cell-w
                     : 0px;
                 y: root.cursor-row >= 0
                     ? 8px + root.cursor-row * root.cell-h

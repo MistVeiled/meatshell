@@ -5,6 +5,9 @@ All notable changes are documented here. 本文件记录所有重要变更。
 
 ## [Unreleased]
 
+- **增强日志预设。** 终端可以在同一行分别高亮状态词、数值和版本；串口还可独立显示本机接收时间和行号，不改变搜索、复制或日志文件。现有设置保持不变。
+- **Enhanced logs preset.** Terminal lines can highlight status words, values and versions independently. Serial tabs can also show receive timestamps and line numbers without affecting search, copy or log files. Existing settings are unchanged.
+
 - **最高透明度下弹窗不再“浮字”。** 壁纸透明度拉满时，设置 / 确认弹窗、菜单、下拉框和编辑器会保留一层随深 / 浅模式变化的玻璃底色（深色约 62%–68%，白天约 52%–58%），不再完全透明把文字直接压在壁纸上；「弹窗与菜单保持不透明」开关仍可一键改成完全实色。
 - **Dialogs no longer float on the wallpaper at maximum transparency.** With the wallpaper transparency slider at its highest, settings/confirm dialogs, menus, dropdowns and editors keep a mode-aware glass base (about 62–68% in dark mode, 52–58% in light mode) instead of going fully transparent and leaving text on top of the image; the "Opaque dialogs & menus" switch still pins them fully solid.
 

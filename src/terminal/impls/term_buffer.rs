@@ -1,7 +1,8 @@
+use super::serial_log::{serial_text_shape, SerialLineStamp, TextShape};
 use crate::terminal::ScreenDims as _;
 use crate::terminal::{
     build_row, cell_prefix, char_after_cell_end, char_at_cell_start, detect_scroll,
-    highlight_plain_output, render_term_span, BuiltScreen, CsiState, HistLine, Line, TermBuffer,
+    highlight_output_row, render_term_span, BuiltScreen, CsiState, HistLine, Line, TermBuffer,
     MAX_HISTORY, RAW_CAP,
 };
 use crate::ui::TermMatch;
@@ -94,6 +95,12 @@ fn focus_reporting_mode(sequence: &[u8]) -> Option<bool> {
 }
 
 impl TermBuffer {
+    pub(crate) fn reset_serial_log_numbering(&mut self) {
+        if let Some(log) = &mut self.serial_log_rows {
+            log.reset_numbering();
+        }
+    }
+
     /// Release all retained terminal output and recreate the parser at the
     /// current size. This is used when the user explicitly clears the
     /// terminal, or reconnects into what is effectively a brand new session,
@@ -191,6 +198,9 @@ impl TermBuffer {
         let (rows, cols) = self.parser.screen().dims();
         self.parser = crate::terminal::vt_parser(rows, cols, 5000);
         self.reset_light_state();
+        if let Some(log) = &mut self.serial_log_rows {
+            *log = Default::default();
+        }
     }
 
     /// Like `release_scrollback`, but keeps the live screen grid intact
@@ -223,6 +233,10 @@ impl TermBuffer {
         self.csi_state = CsiState::Normal;
         self.csi_pending = Vec::new();
         self.raw = std::collections::VecDeque::new();
+        if let Some(log) = &mut self.serial_log_rows {
+            log.marks.clear();
+            log.raw_end = 0;
+        }
         self.charset = crate::terminal::CharsetTracker::default();
         self.mouse_tracked = false;
         self.focus_reporting = false;
@@ -672,11 +686,28 @@ impl TermBuffer {
     /// The returned bytes are terminal-query replies that must be written back
     /// to the PTY immediately (DSR/CPR and primary device attributes, #328).
     pub(crate) fn ingest(&mut self, input: &[u8]) -> Vec<u8> {
+        self.ingest_received(input, None)
+    }
+
+    pub(crate) fn ingest_received(&mut self, input: &[u8], serial_time: Option<u32>) -> Vec<u8> {
         // Log the stream as received, before client-side JSON reformatting,
         // so the transcript matches what the remote actually sent (#265).
         if let Some(log) = self.session_log.as_mut() {
             log.write_output(input);
         }
+        if let Some(seconds) = serial_time.filter(|_| self.serial_log_rows.is_some()) {
+            let mut replies = Vec::new();
+            for source_line in input.split_inclusive(|&b| b == b'\n') {
+                replies.extend(self.ingest_remote_chunk(source_line, Some(seconds)));
+            }
+            replies
+        } else {
+            self.ingest_remote_chunk(input, None)
+        }
+    }
+
+    fn ingest_remote_chunk(&mut self, input: &[u8], serial_time: Option<u32>) -> Vec<u8> {
+        let source_newline = input.ends_with(b"\n");
         let formatted = self
             .json_format_output
             .then(|| crate::terminal::format_json_output(input));
@@ -796,7 +827,7 @@ impl TermBuffer {
                             self.modify_other_keys = level;
                         }
                         if let Some(kind) = terminal_query(&self.csi_pending) {
-                            self.ingest_display_bytes(&display);
+                            self.ingest_received_display(&display, serial_time, false);
                             display.clear();
                             match kind {
                                 TerminalQuery::Status => replies.extend_from_slice(b"\x1b[0n"),
@@ -842,17 +873,36 @@ impl TermBuffer {
             }
         }
 
-        self.ingest_display_bytes(&display);
+        self.ingest_received_display(&display, serial_time, source_newline);
         replies
+    }
+
+    fn ingest_received_display(
+        &mut self,
+        display: &[u8],
+        serial_time: Option<u32>,
+        source_newline: bool,
+    ) {
+        let stamp = serial_time.and_then(|seconds| {
+            if self.parser.screen().alternate_screen() {
+                return None;
+            }
+            let (content, shape) = serial_text_shape(display);
+            self.serial_log_rows
+                .as_mut()?
+                .accept(seconds, content, source_newline)
+                .filter(|_| shape == TextShape::Append)
+        });
+        self.ingest_display_bytes(display, stamp);
     }
 
     /// Process locally generated terminal state without logging it as remote output
     /// or running remote stream preprocessing (`csi_state`, charset, JSON formatting).
     pub(crate) fn ingest_local(&mut self, input: &[u8]) {
-        self.ingest_display_bytes(input);
+        self.ingest_display_bytes(input, None);
     }
 
-    fn ingest_display_bytes(&mut self, bytes: &[u8]) {
+    fn ingest_display_bytes(&mut self, bytes: &[u8], stamp: Option<SerialLineStamp>) {
         if bytes.is_empty() {
             return;
         }
@@ -878,6 +928,12 @@ impl TermBuffer {
         };
         // Retain the (post-rewrite) stream, capped, so a resize can replay it at
         // the new width and reflow already-printed output (#169).
+        if let Some(log) = &mut self.serial_log_rows {
+            if let Some(stamp) = stamp {
+                log.marks.push_back((log.raw_end, stamp));
+            }
+            log.raw_end += bytes.len() as u64;
+        }
         self.raw.extend(bytes.iter().copied());
         // Only erases that occurred on the normal screen trim the replay stream:
         // entering (`?1049h ... CSI 2J`), repainting, or leaving (`CSI 2J ... ?1049l`)
@@ -886,7 +942,12 @@ impl TermBuffer {
             self.raw.drain(..end);
         }
         self.cap_raw();
-        self.feed_batched(bytes);
+        if let Some(log) = &mut self.serial_log_rows {
+            log.trim_replay(self.raw.len());
+            self.feed_serial(bytes, stamp);
+        } else {
+            self.feed_batched(bytes);
+        }
         // Only clear MeatShell's scrollback history when an erase actually ran
         // on the normal screen (`clear` / Ctrl+L). When Vim exits it often emits
         // `CSI 2J` (clearing its own alt screen) followed by `CSI ?1049l` in the
@@ -958,6 +1019,97 @@ impl TermBuffer {
         }
     }
 
+    /// Serial output uses vt100's actual scrolled rows instead of comparing
+    /// row text: identical lines must not collapse or steal each other's tag.
+    /// Only the first display segment of a source line can carry its stamp.
+    fn feed_serial(&mut self, bytes: &[u8], mut stamp: Option<SerialLineStamp>) {
+        for line in bytes.split_inclusive(|&b| b == b'\n') {
+            let (_, shape) = serial_text_shape(line);
+            let (_, cols) = self.parser.screen().dims();
+            let mut from = 0;
+            let mut cells = 0;
+            // Leave room for wide characters and a pending wrap. Never split
+            // a valid ANSI sequence just to meet the soft budget.
+            for (at, &b) in line.iter().enumerate() {
+                cells += match b {
+                    b'\t' => 8,
+                    0x80..=0xbf | 0..=31 => 0,
+                    _ => 1,
+                };
+                let boundary = line.get(at + 1).is_none_or(|b| *b & 0xc0 != 0x80);
+                if shape == TextShape::Append
+                    && cells >= cols as usize
+                    && boundary
+                    && serial_text_shape(&line[from..=at]).1 == TextShape::Append
+                {
+                    self.feed_serial_piece(&line[from..=at], stamp.take(), TextShape::Append);
+                    from = at + 1;
+                    cells = 0;
+                }
+            }
+            if from < line.len() {
+                self.feed_serial_piece(&line[from..], stamp.take(), shape);
+            }
+        }
+    }
+
+    fn feed_serial_piece(
+        &mut self,
+        bytes: &[u8],
+        stamp: Option<SerialLineStamp>,
+        shape: TextShape,
+    ) {
+        let screen = self.parser.screen();
+        let was_alt = screen.alternate_screen();
+        let row = screen.cursor_position().0 as usize;
+        let (rows, cols) = screen.dims();
+        let log = self.serial_log_rows.as_mut().unwrap();
+        log.live.resize(rows as usize, None);
+        if !was_alt {
+            if shape == TextShape::RewriteRow || (log.pending_cr && !bytes.starts_with(b"\n")) {
+                log.live[row] = None;
+            }
+            if shape == TextShape::Append && stamp.is_some() {
+                log.live[row] = stamp;
+            }
+            log.pending_cr = bytes.ends_with(b"\r");
+        }
+        self.parser.process(bytes);
+        self.sync_mouse_tracked();
+        if self.parser.screen().alternate_screen() {
+            self.view_offset = 0;
+            return;
+        }
+        let log = self.serial_log_rows.as_mut().unwrap();
+        if shape == TextShape::MoveCursor && !was_alt {
+            log.live.iter_mut().for_each(|stamp| *stamp = None);
+        }
+        let screen = self.parser.screen_mut();
+        let shift = screen.scrollback_len().min(rows as usize);
+        if shift == 0 {
+            return;
+        }
+        screen.set_scrollback(shift);
+        for row in 0..shift {
+            let mut line = HistLine::from(build_row(screen, row as u16, cols));
+            line.log_stamp = log.live.pop_front().flatten();
+            self.history.push_back(line);
+            log.live.push_back(None);
+        }
+        screen.clear_scrollback();
+        let evicted = self.history.len().saturating_sub(MAX_HISTORY);
+        self.history.drain(..evicted);
+        if evicted != 0 {
+            self.shift_marks_after_eviction(evicted);
+        }
+        if self.view_offset != 0 {
+            self.view_offset = self
+                .view_offset
+                .saturating_add(shift)
+                .min(self.history.len());
+        }
+    }
+
     /// Trim the retained stream to `RAW_CAP`, dropping from the front up to the
     /// next line boundary so a replay never starts mid-escape / mid-wrapped-line.
     fn cap_raw(&mut self) {
@@ -991,7 +1143,21 @@ impl TermBuffer {
         self.sel_anchor = None;
         self.sel_focus = None;
         self.sel_ranges.clear();
-        self.feed_batched(&stream);
+        if let Some(log) = &mut self.serial_log_rows {
+            log.live.clear();
+            log.pending_cr = false;
+            let start = log.raw_end - stream.len() as u64;
+            let marks: Vec<_> = log.marks.iter().copied().collect();
+            let (mut from, mut stamp) = (0, None);
+            for (offset, next) in marks {
+                let to = (offset - start) as usize;
+                self.feed_serial(&stream[from..to], stamp);
+                (from, stamp) = (to, Some(next));
+            }
+            self.feed_serial(&stream[from..], stamp);
+        } else {
+            self.feed_batched(&stream);
+        }
         // Replaying retained output from a smaller window can reinstate a stale
         // DECSTBM scroll region (e.g. `\x1b[1;24r` emitted by ncurses/vim/apt
         // when the terminal was 24 rows tall). If the cursor later lands on the
@@ -1109,7 +1275,8 @@ impl TermBuffer {
                 let runs = if is_alt {
                     runs
                 } else {
-                    highlight_plain_output(
+                    highlight_output_row(
+                        &plain,
                         runs,
                         self.output_highlight,
                         &self.custom_highlight_rules,
@@ -1131,6 +1298,16 @@ impl TermBuffer {
             };
             return BuiltScreen {
                 spans,
+                log_rows: if is_alt {
+                    Vec::new()
+                } else {
+                    self.serial_log_rows
+                        .iter()
+                        .flat_map(|log| &log.live)
+                        .enumerate()
+                        .filter_map(|(row, stamp)| Some((row as i32, (*stamp)?)))
+                        .collect()
+                },
                 cursor_row: cur_row as i32,
                 cursor_col: cur_col as i32,
                 rows_used,
@@ -1160,7 +1337,18 @@ impl TermBuffer {
 
         let mut spans = Vec::new();
         let mut displayed = Vec::with_capacity(win);
+        let mut log_rows = Vec::new();
         for (d, idx) in (start..end).enumerate() {
+            let stamp = if idx < hist_len {
+                self.history[idx].log_stamp
+            } else {
+                self.serial_log_rows
+                    .as_ref()
+                    .and_then(|log| log.live.get(idx - hist_len).copied().flatten())
+            };
+            if let Some(stamp) = stamp {
+                log_rows.push((d as i32, stamp));
+            }
             let (plain, runs) = if idx < hist_len {
                 let line = &self.history[idx];
                 (line.plain(), line.spans())
@@ -1168,8 +1356,12 @@ impl TermBuffer {
                 let line = &live[idx - hist_len];
                 (line.0.as_str(), line.1.clone())
             };
-            let runs =
-                highlight_plain_output(runs, self.output_highlight, &self.custom_highlight_rules);
+            let runs = highlight_output_row(
+                plain,
+                runs,
+                self.output_highlight,
+                &self.custom_highlight_rules,
+            );
             for hs in &runs {
                 spans.extend(render_term_span(hs, d as i32, self.is_dark));
             }
@@ -1181,6 +1373,7 @@ impl TermBuffer {
         self.displayed_text = displayed;
         BuiltScreen {
             spans,
+            log_rows,
             cursor_row: (self.parser.screen().cursor_position().0 as i32
                 + self.view_offset as i32)
                 .min(self.parser.screen().dims().0 as i32),

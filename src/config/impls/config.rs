@@ -1464,6 +1464,7 @@ impl ConfigStore {
     pub fn output_highlight_preset(&self) -> &str {
         match self.cache.output_highlight_preset.as_str() {
             "devops" => "devops",
+            "enhanced_log" => "enhanced_log",
             _ => "log",
         }
     }
@@ -1471,8 +1472,21 @@ impl ConfigStore {
     pub fn set_output_highlight_preset(&mut self, preset: String) {
         self.cache.output_highlight_preset = match preset.as_str() {
             "devops" => "devops".to_string(),
+            "enhanced_log" => "enhanced_log".to_string(),
             _ => "log".to_string(),
         };
+    }
+
+    pub fn serial_log_columns(&self) -> (bool, bool) {
+        (
+            !self.cache.serial_log_time_hidden,
+            !self.cache.serial_log_number_hidden,
+        )
+    }
+
+    pub fn set_serial_log_columns(&mut self, time: bool, number: bool) {
+        self.cache.serial_log_time_hidden = !time;
+        self.cache.serial_log_number_hidden = !number;
     }
 
     pub fn output_highlight_rules(&self) -> &[OutputHighlightRule] {
@@ -3750,6 +3764,16 @@ mod tests {
         store.set_json_format_output(false);
         assert!(!store.json_format_output());
         assert_eq!(store.output_highlight_preset(), "devops");
+
+        assert_eq!(store.serial_log_columns(), (true, true));
+        store.set_output_highlight_preset("enhanced_log".to_string());
+        store.set_serial_log_columns(false, true);
+        assert_eq!(store.output_highlight_preset(), "enhanced_log");
+        assert_eq!(store.serial_log_columns(), (false, true));
+        let saved = serde_json::to_value(&store.cache).unwrap();
+        store.cache = serde_json::from_value(saved).unwrap();
+        assert_eq!(store.output_highlight_preset(), "enhanced_log");
+        assert_eq!(store.serial_log_columns(), (false, true));
 
         store.set_output_highlight_preset("future-preset".to_string());
         assert_eq!(store.output_highlight_preset(), "log");

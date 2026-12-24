@@ -54,6 +54,9 @@ pub(super) fn apply_saved_appearance(ctx: &WinCtx) {
         window.set_session_log_dir(s.session_log_dir().to_string_lossy().to_string().into());
         window.set_session_log_dir_custom(!s.session_log_dir_setting().is_empty());
         window.set_output_highlight_preset(s.output_highlight_preset().into());
+        let (time, number) = s.serial_log_columns();
+        window.set_serial_log_time(time);
+        window.set_serial_log_number(number);
         window.set_output_highlight_rules(output_highlight_rule_model(&s));
         window.set_ui_scale(s.ui_scale() as f32 / 100.0); // global UI zoom (#100)
         window.set_panel_font(s.panel_font() as f32 / 100.0); // settings-panel font scale
@@ -849,6 +852,25 @@ pub(super) fn wire_terminal_settings(ctx: &WinCtx) {
             }
             if let Some(w) = weak.upgrade() {
                 apply_output_highlight(&w, &bufs, enabled, &preset);
+            }
+        });
+    }
+    window.on_enhanced_log_preview(enhanced_log_preview);
+    {
+        let weak = window.as_weak();
+        let store = store.clone();
+        let bufs = bufs.clone();
+        window.on_set_serial_log_columns(move |time, number| {
+            {
+                let mut s = store.borrow_mut();
+                s.set_serial_log_columns(time, number);
+                let _ = s.save();
+            }
+            if let Some(w) = weak.upgrade() {
+                let tab_ids: Vec<_> = bufs.lock().unwrap().keys().cloned().collect();
+                for tab_id in tab_ids {
+                    rebuild_tab_display(&w, &bufs, &tab_id);
+                }
             }
         });
     }

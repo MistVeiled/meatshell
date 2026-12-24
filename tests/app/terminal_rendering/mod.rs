@@ -36,6 +36,7 @@ fn make_buf(
         focus_reporting: false,
         modify_other_keys: 0,
         key_caps: crate::terminal::xterm_key_caps(),
+        serial_log_rows: None,
         history: history.iter().map(|s| hist_line(s).into()).collect(),
         prev: Vec::new(),
         view_offset,
@@ -935,5 +936,154 @@ fn reflow_resets_stale_scroll_region_from_smaller_window_without_moving_cursor()
             && contents.contains("line-two")
             && contents.contains("line-three"),
         "lines below old scroll margin must scroll instead of overwriting one row: {contents:?}"
+    );
+}
+
+fn serial_buffer(rows: u16, cols: u16) -> TermBuffer {
+    let mut buf = make_buf(rows, cols, &[], &[], 0);
+    buf.parser = crate::terminal::vt_parser(rows, cols, 5000);
+    buf.serial_log_rows = Some(Default::default());
+    buf
+}
+
+fn serial_labels(buf: &mut TermBuffer) -> Vec<(i32, u64, u32)> {
+    buf.render()
+        .log_rows
+        .iter()
+        .map(|(row, stamp)| (*row, stamp.number, stamp.seconds))
+        .collect()
+}
+
+#[test]
+fn serial_log_stamps_follow_first_chunk_and_do_not_change_on_reflow() {
+    let mut buf = serial_buffer(5, 12);
+    buf.ingest_received(b"partial", Some(41));
+    assert_eq!(serial_labels(&mut buf), [(0, 1, 41)]);
+    buf.ingest_received(b" second half\r", Some(42));
+    buf.ingest_received(b"\nnext\r\n", Some(43));
+    assert_eq!(serial_labels(&mut buf), [(0, 1, 41), (2, 2, 43)]);
+    buf.reflow(5, 40);
+    assert_eq!(serial_labels(&mut buf), [(0, 1, 41), (1, 2, 43)]);
+    assert_eq!(&buf.displayed_text[..2], ["partial second half", "next"]);
+    buf.sel_anchor = Some((0, 0));
+    buf.sel_focus = Some((0, 19));
+    assert_eq!(buf.extract_selection_text(), "partial second half");
+}
+
+#[test]
+fn serial_log_counts_source_records_not_json_display_rows_or_local_notices() {
+    let mut buf = serial_buffer(10, 48);
+    buf.json_format_output = true;
+    buf.ingest_local(b"[client] notice\r\n");
+    buf.ingest_received(b"{\"status\":\"failed\",\"code\":2}\r\nend\r\n", Some(88));
+    assert_eq!(serial_labels(&mut buf), [(1, 1, 88), (5, 2, 88)]);
+    buf.reflow(10, 60);
+    assert_eq!(serial_labels(&mut buf), [(1, 1, 88), (5, 2, 88)]);
+    buf.ingest_local(b"\x1b[?1049h");
+    assert!(serial_labels(&mut buf).is_empty());
+    buf.ingest_local(b"\x1b[?1049l");
+    assert_eq!(serial_labels(&mut buf), [(1, 1, 88), (5, 2, 88)]);
+    buf.reset_serial_log_numbering();
+    buf.ingest_received(b"reconnected\r\n", Some(90));
+    assert_eq!(serial_labels(&mut buf).last(), Some(&(6, 1, 90)));
+    buf.release_scrollback();
+    assert!(serial_labels(&mut buf).is_empty());
+    buf.ingest_received(b"cleared\r\n", Some(91));
+    assert_eq!(serial_labels(&mut buf), [(0, 1, 91)]);
+}
+
+#[test]
+fn serial_log_preserves_identical_scrolled_rows_and_eviction_numbers() {
+    let mut buf = serial_buffer(5, 20);
+    buf.ingest_received(&b"same\r\n".repeat(100_010), Some(123));
+    assert_eq!(buf.history.len(), crate::terminal::MAX_HISTORY);
+    assert_eq!(buf.history.front().unwrap().plain().trim_end(), "same");
+    assert_eq!(buf.history.front().unwrap().log_stamp.unwrap().number, 7);
+    buf.view_offset = buf.history.len();
+    assert_eq!(
+        serial_labels(&mut buf),
+        (0..5).map(|i| (i, 7 + i as u64, 123)).collect::<Vec<_>>()
+    );
+    assert!(buf.displayed_text.iter().all(|s| s == "same"));
+    buf.view_offset = 0;
+    assert_eq!(serial_labels(&mut buf).last(), Some(&(3, 100_010, 123)));
+}
+
+#[test]
+fn serial_log_rewrites_do_not_keep_a_misleading_label() {
+    let mut buf = serial_buffer(5, 20);
+    buf.ingest_received(b"old\r", Some(50));
+    buf.ingest_received(b"new\r\nnext", Some(51));
+    assert_eq!(serial_labels(&mut buf), [(1, 2, 51)]);
+    assert_eq!(&buf.displayed_text[..2], ["new", "next"]);
+    buf.reflow(5, 30);
+    assert_eq!(serial_labels(&mut buf), [(1, 2, 51)]);
+}
+
+#[test]
+fn serial_log_gutter_is_not_written_to_transcript() {
+    let dir = std::env::temp_dir().join(format!("ms-serial-log-{}", uuid::Uuid::new_v4()));
+    let path = dir.join("serial.log");
+    let mut buf = serial_buffer(5, 60);
+    buf.session_log_spec = Some(crate::terminal::SessionLogSpec {
+        name: "test".into(),
+        target: "mock serial".into(),
+        mode: crate::config::SessionLogMode::Default,
+    });
+    buf.start_session_log_at(&path).unwrap();
+    buf.output_highlight = OutputHighlightPreset::EnhancedLog;
+    buf.ingest_local(b"[client] notice\r\n");
+    buf.ingest_received(b"I(42)GNSS: ", Some(3723));
+    buf.ingest_received(b"success\r\n", Some(3724));
+    assert_eq!(serial_labels(&mut buf), [(1, 1, 3723)]);
+    buf.stop_session_log();
+    let text = std::fs::read_to_string(&path).unwrap();
+    let bodies: Vec<_> = text
+        .lines()
+        .filter_map(|line| {
+            line.strip_prefix('[')?
+                .split_once("] ")
+                .map(|(_, body)| body)
+        })
+        .collect();
+    assert_eq!(bodies, ["I(42)GNSS: success"]);
+    assert!(!text.contains("[01:02:03]"));
+    let _ = std::fs::remove_file(path);
+    let _ = std::fs::remove_dir(dir);
+}
+
+#[test]
+fn serial_log_115200_baud_sized_bursts_keep_rows_and_timestamps() {
+    let mut buf = serial_buffer(24, 80);
+    buf.output_highlight = OutputHighlightPreset::EnhancedLog;
+    let row = b"I(1798)GNSS: uart config success; 0x01 -> 0x02\r\n";
+    let payload = row.repeat(1500);
+    // At 115200 baud, 8N1 is 10 bits/byte: 1152 bytes every 100 ms.
+    // Replay the chunks without sleeps; the virtual port clock advances by 1s
+    // each ten chunks. Also exercise the renderer between incoming chunks.
+    let started = std::time::Instant::now();
+    for (i, chunk) in payload.chunks(1152).enumerate() {
+        buf.ingest_received(chunk, Some(10_000 + (i / 10) as u32));
+        buf.render();
+    }
+    let live = serial_labels(&mut buf);
+    let all: Vec<_> = buf
+        .history
+        .iter()
+        .map(|r| (r.log_stamp.unwrap().number, r.log_stamp.unwrap().seconds))
+        .chain(
+            live.into_iter()
+                .map(|(_, number, seconds)| (number, seconds)),
+        )
+        .collect();
+    assert_eq!(all.len(), 1500);
+    for (i, (number, seconds)) in all.into_iter().enumerate() {
+        assert_eq!(number, i as u64 + 1);
+        assert_eq!(seconds, 10_000 + (i * row.len() / 1152 / 10) as u32);
+    }
+    eprintln!(
+        "serial replay: {} bytes plus rendering in {:?}",
+        payload.len(),
+        started.elapsed()
     );
 }

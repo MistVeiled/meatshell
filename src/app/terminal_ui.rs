@@ -259,6 +259,22 @@ pub(super) fn rebuild_tab_display(win: &AppWindow, bufs: &TermBuffers, tab_id: &
     let sm = ModelRc::from(Rc::new(VecModel::from(sel)));
     let (cr, cc, ru, alt) = (b.cursor_row, b.cursor_col, b.rows_used, b.is_alt);
     let (smax, soff) = (b.scroll_max, b.scroll_offset);
+    let show_log_rows = win.get_output_highlight_enabled()
+        && win.get_output_highlight_preset() == "enhanced_log"
+        && (win.get_serial_log_time() || win.get_serial_log_number());
+    let log_rows: Vec<TermLogRow> = b
+        .log_rows
+        .into_iter()
+        .filter(|_| show_log_rows)
+        .map(|(row, stamp)| {
+            let s = stamp.seconds;
+            TermLogRow {
+                row,
+                time: format!("[{:02}:{:02}:{:02}]", s / 3600, s / 60 % 60, s % 60).into(),
+                number: stamp.number.to_string().into(),
+            }
+        })
+        .collect();
     set_terminal_row(win, tab_id, move |row| {
         if let Some(spans) = spans.take() {
             // Update the tab's existing model in place. Assigning a new
@@ -270,6 +286,7 @@ pub(super) fn rebuild_tab_display(win: &AppWindow, bufs: &TermBuffers, tab_id: &
                 None => row.spans = ModelRc::from(Rc::new(VecModel::from(spans))),
             }
         }
+        sync_log_row_model(&mut row.log_rows, &log_rows);
         row.cursor_row = cr;
         row.cursor_col = cc;
         row.rows_used = ru;
@@ -355,6 +372,45 @@ pub(super) fn clear_all_hints(win: &AppWindow) {
 fn model_matches(old: &ModelRc<TermMatch>, new: &ModelRc<TermMatch>) -> bool {
     use slint::Model as _;
     old.row_count() == new.row_count() && old.iter().zip(new.iter()).all(|(a, b)| a == b)
+}
+
+fn sync_log_row_model(model: &mut ModelRc<TermLogRow>, rows: &[TermLogRow]) {
+    use slint::Model as _;
+    if let Some(vec) = model.as_any().downcast_ref::<VecModel<TermLogRow>>() {
+        let old_len = vec.row_count();
+        for (i, row) in rows.iter().enumerate() {
+            if i >= old_len {
+                vec.push(row.clone());
+            } else if vec.row_data(i).as_ref() != Some(row) {
+                vec.set_row_data(i, row.clone());
+            }
+        }
+        for i in (rows.len()..old_len).rev() {
+            vec.remove(i);
+        }
+    } else if !rows.is_empty() || model.row_count() != 0 {
+        *model = ModelRc::from(Rc::new(VecModel::from(rows.to_vec())));
+    }
+}
+
+pub(super) fn enhanced_log_preview(dark: bool) -> ModelRc<TermSpan> {
+    let mut parser = crate::terminal::vt_parser(5, 80, 0);
+    parser.process(b"I(1798)GNSS: Signal config success\r\nIMUSDK: [1703][DEBUG] result: 12\r\nE(1740)SIPC: 0x02 -> 0x04 failed\r\nI(1825)VER: MMT_SwVer:Unknown");
+    let spans: Vec<_> = (0..4)
+        .flat_map(|row| {
+            let (plain, spans, _) = crate::terminal::build_row(parser.screen(), row, 80);
+            crate::terminal::highlight_output_row(
+                &plain,
+                spans,
+                OutputHighlightPreset::EnhancedLog,
+                &[],
+            )
+            .iter()
+            .flat_map(|span| crate::terminal::render_term_span(span, row as i32, dark))
+            .collect::<Vec<_>>()
+        })
+        .collect();
+    ModelRc::from(Rc::new(VecModel::from(spans)))
 }
 
 /// True when `model` already holds exactly `items`, so the completion popup's

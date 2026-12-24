@@ -46,6 +46,7 @@ pub(crate) struct TermBuffer {
     /// Key sequences the session's announced `TERM` advertises in terminfo.
     pub(crate) key_caps: Arc<crate::terminal::key_caps::KeyCaps>,
     pub(crate) history: VecDeque<HistLine>,
+    pub(crate) serial_log_rows: Option<super::serial_log::SerialLogRows>,
     pub(crate) prev: Vec<Line>,
     pub(crate) view_offset: usize,
     /// Fractional scrollback rows not yet applied. Wheel deltas arrive as
@@ -86,6 +87,7 @@ pub(crate) enum OutputHighlightPreset {
     Off,
     Log,
     DevOps,
+    EnhancedLog,
 }
 
 #[derive(Clone)]
@@ -131,6 +133,7 @@ pub(crate) type RenderGates = Arc<Mutex<HashMap<String, Arc<TabRenderGate>>>>;
 /// A coloured, cursor-annotated snapshot ready for the Slint terminal grid.
 pub(crate) struct BuiltScreen {
     pub(crate) spans: Vec<TermSpan>,
+    pub(crate) log_rows: Vec<(i32, super::serial_log::SerialLineStamp)>,
     pub(crate) cursor_row: i32,
     pub(crate) cursor_col: i32,
     pub(crate) rows_used: i32,
@@ -188,6 +191,7 @@ pub(crate) struct HistLine {
     plain_len: u32,
     runs: Box<[HistRun]>,
     pub(crate) wrapped: bool,
+    pub(crate) log_stamp: Option<super::serial_log::SerialLineStamp>,
 }
 
 impl HistLine {
@@ -270,6 +274,7 @@ impl From<&Line> for HistLine {
             plain_len: keep as u32,
             runs: runs.into_boxed_slice(),
             wrapped: *wrapped,
+            log_stamp: None,
         }
     }
 }

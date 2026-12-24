@@ -155,12 +155,21 @@ pub(super) fn handle_scrollback_key(buf: &mut TermBuffer, key: ScrollbackKey) ->
 pub(super) static OSC52_CLIPBOARD_ENABLED: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(true);
 
-pub(super) fn ingest_terminal_output(bufs: &TermBuffers, tab_id: &str, chunk: &[u8]) -> Vec<u8> {
+pub(super) fn ingest_terminal_output(
+    bufs: &TermBuffers,
+    tab_id: &str,
+    chunk: &[u8],
+    serial_time: Option<u32>,
+) -> Vec<u8> {
     let Some(h) = term_buf(bufs, tab_id) else {
         return Vec::new();
     };
     let (replies, copied) = with_pump_lock(&h, |buf| {
-        let replies = buf.ingest(chunk);
+        let replies = if serial_time.is_some() {
+            buf.ingest_received(chunk, serial_time)
+        } else {
+            buf.ingest(chunk)
+        };
         (replies, buf.osc52_clipboard.take())
     });
     if let Some(text) = copied {
